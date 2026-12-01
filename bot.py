@@ -1,5 +1,6 @@
 
 import os
+import re
 import requests
 import jdatetime
 from datetime import datetime
@@ -8,154 +9,76 @@ from zoneinfo import ZoneInfo
 TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL = "@abshodenoroozi"
 
-API_URL = "https://nerkhara.com/api/v1/latest.json"
 TELEGRAM_URL = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
 
-OUNCE_GRAMS = 31.1034768
+HEADERS = {
+    "User-Agent": "Mozilla/5.0"
+}
+
+PRICE_PATTERN = r'<span[^>]*data-col="info.last_trade.PDrCotVal"[^>]*>(.*?)</span>'
+
+URLS = {
+    "دلار": "https://www.tgju.org/profile/price_dollar_rl",
+    "یورو": "https://www.tgju.org/profile/price_eur",
+    "درهم": "https://www.tgju.org/profile/price_aed",
+    "پوند": "https://www.tgju.org/profile/price_gbp",
+    "طلای ۱۸ عیار": "https://www.tgju.org/profile/geram18",
+    "طلای ۲۴ عیار": "https://www.tgju.org/profile/geram24",
+    "سکه امامی": "https://www.tgju.org/profile/sekeb",
+    "سکه بهار آزادی": "https://www.tgju.org/profile/sekee",
+    "نیم سکه": "https://www.tgju.org/profile/nim",
+    "ربع سکه": "https://www.tgju.org/profile/rob",
+    "سکه گرمی": "https://www.tgju.org/profile/gerami",
+    "مظنه": "https://www.tgju.org/profile/mesghal",
+}
+
+
+def get_prices():
+    prices = {}
+
+    session = requests.Session()
+    session.headers.update(HEADERS)
+
+    for name, url in URLS.items():
+        try:
+            response = session.get(url, timeout=25)
+            response.raise_for_status()
+
+            match = re.search(PRICE_PATTERN, response.text, re.S)
+
+            if not match:
+                print(f"{name}: قیمت پیدا نشد")
+                continue
+
+            raw_price = re.sub(r"<[^>]+>", "", match.group(1)).strip()
+            raw_price = raw_price.replace(",", "")
+
+            prices[name] = float(raw_price)
+
+            print(f"{name}: {raw_price}")
+
+        except Exception as e:
+            print(f"خطا در دریافت {name}: {e}")
+
+    return prices
 
 
 def format_price(value):
     if value is None:
-        return None
+        return "ناموجود"
 
-    value = float(value)
+    # قیمت TGJU به ریال است؛ تبدیل به تومان
+    toman = value / 10
 
-    if value < 1000:
-        return None
-
-    return f"{value:,.0f}"
-
-
-def format_change(value):
-    if value is None:
-        return "—"
-
-    value = float(value)
-
-    if value > 0:
-        return f"🟢 ▲ {value:.2f}%"
-    if value < 0:
-        return f"🔴 ▼ {abs(value):.2f}%"
-
-    return "⚪ 0.00%"
-
-
-def get_gold_market_status(item=None):
-    now_ny = datetime.now(ZoneInfo("America/New_York"))
-    weekday = now_ny.weekday()
-    current_time = now_ny.time()
-
-    if weekday == 5:
-        return " (بسته)"
-
-    if weekday == 4 and current_time.hour >= 17:
-        return " (بسته)"
-
-    if weekday == 6 and current_time.hour < 18:
-        return " (بسته)"
-
-    return ""
-
-
-def price_line(item_id, title):
-    item = ITEMS.get(item_id)
-
-    if not item or item.get("stale") is True:
-        return None
-
-    price = item.get("price_irt")
-    if price is None:
-        price = item.get("price")
-
-    formatted = format_price(price)
-
-    if formatted is None:
-        return None
-
-    return (
-        f"{title}: <b>{formatted} تومان</b>  "
-        f"{format_change(item.get('change_pct'))}"
-    )
-
-
-ITEMS = {}
+    return f"{toman:,.0f}"
 
 
 def main():
-    global ITEMS
+    prices = get_prices()
 
-    response = requests.get(API_URL, timeout=25)
-    response.raise_for_status()
+    if not prices:
+        raise RuntimeError("هیچ قیمتی دریافت نشد؛ پیام ارسال نمی‌شود.")
 
-    data = response.json()
-
-    if data.get("stale") is True:
-        raise RuntimeError("API data is stale. Message not sent.")
-
-    ITEMS = {
-        item["id"]: item
-        for item in data.get("items", [])
-    }
-
-    def get_item(item_id):
-        item = ITEMS.get(item_id)
-
-        if not item or item.get("stale") is True:
-            return None
-
-        return item
-
-    def get_price(item_id):
-        item = get_item(item_id)
-
-        if not item:
-            return None
-
-        price = item.get("price_irt")
-        if price is None:
-            price = item.get("price")
-
-        return price
-
-    gold18 = get_price("gold-18k")
-    usd = get_price("usd")
-
-    ounce_item = get_item("xau")
-    ounce = ounce_item.get("price") if ounce_item else None
-
-    # محاسبه طلای 24 عیار از طلای 18 عیار
-    gold24 = None
-
-    if gold18 is not None and float(gold18) > 0:
-        gold24 = float(gold18) * 999 / 750
-
-    # محاسبه قیمت نظری طلای 18 عیار از اونس جهانی
-    theoretical_gold18 = None
-
-    if (
-        ounce is not None
-        and usd is not None
-        and float(ounce) > 0
-        and float(usd) > 0
-    ):
-        theoretical_gold18 = (
-            float(ounce) * float(usd) * 750
-            / (OUNCE_GRAMS * 999)
-        )
-
-    # محاسبه حباب مثبت یا منفی
-    bubble = None
-    bubble_percent = None
-
-    if (
-        gold18 is not None
-        and theoretical_gold18 is not None
-        and theoretical_gold18 > 0
-    ):
-        bubble = float(gold18) - theoretical_gold18
-        bubble_percent = bubble / theoretical_gold18 * 100
-
-    # تاریخ و ساعت ایران
     now = datetime.now(ZoneInfo("Asia/Tehran"))
     jalali_now = jdatetime.datetime.fromgregorian(datetime=now)
 
@@ -164,7 +87,6 @@ def main():
 
     message = [
         "📊 <b>گزارش لحظه‌ای بازار</b>",
-        "<b>قیمت طلا و ارز</b>",
         f"📅 {date_text}  |  🕒 {time_text}",
         "",
         "━━━━━━━━━━━━━━",
@@ -172,54 +94,18 @@ def main():
         "━━━━━━━━━━━━━━",
     ]
 
-    # طلای 18 عیار
-    line18 = price_line("gold-18k", "طلای ۱۸ عیار")
-    if line18:
-        message.append(line18)
+    gold_items = [
+        "طلای ۱۸ عیار",
+        "طلای ۲۴ عیار",
+        "مظنه",
+    ]
 
-    # طلای 24 عیار محاسبه‌شده
-    formatted24 = format_price(gold24)
-    if formatted24:
-        message.append(
-            f"طلای ۲۴ عیار: <b>{formatted24} تومان</b>"
-        )
-
-    # مظنه داخلی 17
-    mesghal_line = price_line(
-        "gold-mesghal",
-        "مظنه داخلی ۱۷"
-    )
-    if mesghal_line:
-        message.append(mesghal_line)
-
-    # اونس جهانی
-    if ounce is not None:
-        formatted_ounce = f"{float(ounce):,.2f}"
-        status = get_gold_market_status(ounce_item)
-
-        message.append(
-            f"اونس جهانی: <b>{formatted_ounce} دلار</b>{status}"
-        )
-
-    # حباب طلا
-    if bubble is not None:
-        bubble_text = f"{abs(bubble):,.0f}"
-        percent_text = f"{abs(bubble_percent):.2f}%"
-
-        if bubble > 0:
+    for name in gold_items:
+        if name in prices:
             message.append(
-                f"📈 حباب طلا: <b>مثبت {bubble_text} تومان "
-                f"(+{percent_text})</b>"
+                f"{name}: <b>{format_price(prices[name])} تومان</b>"
             )
-        elif bubble < 0:
-            message.append(
-                f"📉 حباب طلا: <b>منفی {bubble_text} تومان "
-                f"(-{percent_text})</b>"
-            )
-        else:
-            message.append("حباب طلا: <b>صفر</b>")
 
-    # بخش سکه
     message.extend([
         "",
         "━━━━━━━━━━━━━━",
@@ -227,17 +113,20 @@ def main():
         "━━━━━━━━━━━━━━",
     ])
 
-    coin_lines = [
-        price_line("coin-emami", "سکه امامی"),
-        price_line("coin-bahar-azadi", "سکه بهار آزادی"),
-        price_line("coin-half", "نیم سکه"),
-        price_line("coin-quarter", "ربع سکه"),
-        price_line("coin-gram", "سکه گرمی"),
+    coin_items = [
+        "سکه امامی",
+        "سکه بهار آزادی",
+        "نیم سکه",
+        "ربع سکه",
+        "سکه گرمی",
     ]
 
-    message.extend(line for line in coin_lines if line)
+    for name in coin_items:
+        if name in prices:
+            message.append(
+                f"{name}: <b>{format_price(prices[name])} تومان</b>"
+            )
 
-    # بخش ارز
     message.extend([
         "",
         "━━━━━━━━━━━━━━",
@@ -245,14 +134,19 @@ def main():
         "━━━━━━━━━━━━━━",
     ])
 
-    currency_lines = [
-        price_line("usd", "دلار"),
-        price_line("eur", "یورو"),
+    currency_items = [
+        "دلار",
+        "یورو",
+        "درهم",
+        "پوند",
     ]
 
-    message.extend(line for line in currency_lines if line)
+    for name in currency_items:
+        if name in prices:
+            message.append(
+                f"{name}: <b>{format_price(prices[name])} تومان</b>"
+            )
 
-    # پایین پیام
     message.extend([
         "",
         "━━━━━━━━━━━━━━",
@@ -262,15 +156,14 @@ def main():
         "@abshodenoroozi",
     ])
 
-    # ارسال به کانال
     telegram_response = requests.post(
         TELEGRAM_URL,
         data={
             "chat_id": CHANNEL,
             "text": "\n".join(message),
-            "parse_mode": "HTML"
+            "parse_mode": "HTML",
         },
-        timeout=25
+        timeout=25,
     )
 
     telegram_response.raise_for_status()
