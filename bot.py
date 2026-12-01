@@ -6,16 +6,20 @@ import jdatetime
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-TOKEN = os.environ["BOT_TOKEN"]
+TOKEN = os.getenv("BOT_TOKEN")
 CHANNEL = "@abshodenoroozi"
 
-TELEGRAM_URL = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+TELEGRAM_URL = (
+    f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+    if TOKEN else None
+)
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0"
-}
+HEADERS = {"User-Agent": "Mozilla/5.0"}
 
-PRICE_PATTERN = r'<span[^>]*data-col="info.last_trade.PDrCotVal"[^>]*>(.*?)</span>'
+PRICE_PATTERN = (
+    r'<span[^>]*data-col="info.last_trade.PDrCotVal"'
+    r'[^>]*>(.*?)</span>'
+)
 
 URLS = {
     "دلار": "https://www.tgju.org/profile/price_dollar_rl",
@@ -35,7 +39,6 @@ URLS = {
 
 def get_prices():
     prices = {}
-
     session = requests.Session()
     session.headers.update(HEADERS)
 
@@ -44,17 +47,21 @@ def get_prices():
             response = session.get(url, timeout=25)
             response.raise_for_status()
 
-            match = re.search(PRICE_PATTERN, response.text, re.S)
+            match = re.search(
+                PRICE_PATTERN, response.text, re.S
+            )
 
             if not match:
                 print(f"{name}: قیمت پیدا نشد")
                 continue
 
-            raw_price = re.sub(r"<[^>]+>", "", match.group(1)).strip()
+            raw_price = re.sub(
+                r"<[^>]+>", "", match.group(1)
+            ).strip()
+
             raw_price = raw_price.replace(",", "")
 
             prices[name] = float(raw_price)
-
             print(f"{name}: {raw_price}")
 
         except Exception as e:
@@ -67,20 +74,17 @@ def format_price(value):
     if value is None:
         return "ناموجود"
 
-    # قیمت TGJU به ریال است؛ تبدیل به تومان
+    # تبدیل ریال به تومان
     toman = value / 10
 
     return f"{toman:,.0f}"
 
 
-def main():
-    prices = get_prices()
-
-    if not prices:
-        raise RuntimeError("هیچ قیمتی دریافت نشد؛ پیام ارسال نمی‌شود.")
-
+def build_message(prices):
     now = datetime.now(ZoneInfo("Asia/Tehran"))
-    jalali_now = jdatetime.datetime.fromgregorian(datetime=now)
+    jalali_now = jdatetime.datetime.fromgregorian(
+        datetime=now
+    )
 
     date_text = jalali_now.strftime("%Y/%m/%d")
     time_text = now.strftime("%H:%M")
@@ -134,12 +138,7 @@ def main():
         "━━━━━━━━━━━━━━",
     ])
 
-    currency_items = [
-        "دلار",
-        "یورو",
-        "درهم",
-        "پوند",
-    ]
+    currency_items = ["دلار", "یورو", "درهم", "پوند"]
 
     for name in currency_items:
         if name in prices:
@@ -156,24 +155,44 @@ def main():
         "@abshodenoroozi",
     ])
 
-    telegram_response = requests.post(
+    return "\n".join(message)
+
+
+def send_to_telegram(text):
+    response = requests.post(
         TELEGRAM_URL,
         data={
             "chat_id": CHANNEL,
-            "text": "\n".join(message),
+            "text": text,
             "parse_mode": "HTML",
         },
-        timeout=25,
+        timeout=30,
     )
 
-    telegram_response.raise_for_status()
-
-    result = telegram_response.json()
+    response.raise_for_status()
+    result = response.json()
 
     if not result.get("ok"):
         raise RuntimeError(result)
 
-    print("Price message sent successfully!")
+    print("Telegram message sent successfully!")
+
+
+def main():
+    if not TOKEN:
+        raise RuntimeError(
+            "BOT_TOKEN environment variable is missing!"
+        )
+
+    prices = get_prices()
+
+    if len(prices) < 8:
+        raise RuntimeError(
+            f"Only {len(prices)} prices received. Message not sent."
+        )
+
+    message = build_message(prices)
+    send_to_telegram(message)
 
 
 if __name__ == "__main__":
